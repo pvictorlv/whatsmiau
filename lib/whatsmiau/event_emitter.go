@@ -429,13 +429,48 @@ func (s *Whatsmiau) handleLoggedOut(id string) {
 	s.deleteClient(id)
 	proxypool.Release(id)
 }
+// Outcomes recorded by traceGroupMessage for each group message that reaches
+// handleMessageEvent.
+const (
+	groupMessageForwarded        = "forwarded"
+	groupMessageRevoke           = "revoke"
+	groupMessageSkippedProtocol  = "skipped_protocol"
+	groupMessageWebhookEventOff  = "skipped_webhook_event_off"
+	groupMessageGroupsIgnored    = "skipped_groups_ignored"
+	groupMessageStatusIgnored    = "skipped_status"
+	groupMessageConversionFailed = "conversion_failed"
+)
+
+// traceGroupMessage leaves one Info line per group message this device
+// received, with what happened to it. Without it, "WhatsApp never delivered it
+// to the linked device" and "it arrived and was dropped here" left the same
+// trace: none (#1687 do Zapeada). Only identifiers are logged, never content.
+func traceGroupMessage(id string, e *events.Message, outcome string) {
+	if e == nil || !e.Info.IsGroup {
+		return
+	}
+	zap.L().Info("group message received",
+		zap.String("instance", id),
+		zap.String("message_id", e.Info.ID),
+		zap.String("chat", e.Info.Chat.String()),
+		zap.String("sender", e.Info.Sender.String()),
+		zap.Bool("from_me", e.Info.IsFromMe),
+		zap.String("type", e.Info.Type),
+		zap.Time("timestamp", e.Info.Timestamp),
+		zap.String("outcome", outcome))
+}
+
 func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *events.Message, eventMap map[webhookConfigEvent]bool) {
 	e = s.unwrapSecretEdit(id, e)
+
+	outcome := groupMessageForwarded
+	defer func() { traceGroupMessage(id, e, outcome) }()
 
 	if e.Message != nil {
 		if pm := e.Message.GetProtocolMessage(); pm != nil {
 			switch pm.GetType() {
 			case waE2E.ProtocolMessage_REVOKE:
+				outcome = groupMessageRevoke
 				s.handleMessageDeleteEvent(id, instance, e, eventMap)
 				return
 			case waE2E.ProtocolMessage_MESSAGE_EDIT:
@@ -450,6 +485,7 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 				zap.L().Debug("skipping non-content protocol message",
 					zap.String("instance", id),
 					zap.String("type", pm.GetType().String()))
+				outcome = groupMessageSkippedProtocol + ":" + pm.GetType().String()
 				return
 			}
 		}
@@ -464,20 +500,24 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 	}
 
 	if !eventMap[webhookConfigMessagesUpsert] {
+		outcome = groupMessageWebhookEventOff
 		return
 	}
 
 	if canIgnoreGroup(e, instance) {
+		outcome = groupMessageGroupsIgnored
 		return
 	}
 
 	if canIgnoreMessage(e) {
+		outcome = groupMessageStatusIgnored
 		return
 	}
 
 	messageData := s.convertEventMessage(id, instance, e)
 	if messageData == nil {
 		zap.L().Error("failed to convert event", zap.String("id", id), zap.String("type", fmt.Sprintf("%T", e)), zap.Any("raw", e))
+		outcome = groupMessageConversionFailed
 		return
 	}
 
