@@ -2,9 +2,11 @@ package whatsmiau
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	waBinary "go.mau.fi/whatsmeow/binary"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"golang.org/x/net/context"
@@ -53,7 +55,119 @@ type ProfileInfo struct {
 	IsBusiness   bool   `json:"isBusiness"`
 	Email        string `json:"email,omitempty"`
 	Description  string `json:"description,omitempty"`
-	Website      string `json:"website,omitempty"`
+	// Website é o primeiro site do perfil comercial (a Evolution devolve uma
+	// string); a lista completa vai em Websites.
+	Website  string   `json:"website,omitempty"`
+	Websites []string `json:"websites,omitempty"`
+	// Category é a primeira categoria do negócio; a lista completa vai em Categories.
+	Category              string               `json:"category,omitempty"`
+	Categories            []string             `json:"categories,omitempty"`
+	Address               string               `json:"address,omitempty"`
+	BusinessHoursTimeZone string               `json:"businessHoursTimeZone,omitempty"`
+	BusinessHours         []ProfileBusinessDay `json:"businessHours,omitempty"`
+}
+
+// ProfileBusinessDay é uma linha da agenda de funcionamento do perfil comercial.
+type ProfileBusinessDay struct {
+	DayOfWeek string `json:"dayOfWeek"`
+	Mode      string `json:"mode,omitempty"`
+	OpenTime  string `json:"openTime,omitempty"`
+	CloseTime string `json:"closeTime,omitempty"`
+}
+
+// businessExtras reúne o que o whatsmeow descarta ao interpretar o perfil
+// comercial: <description> e <website> ficam direto sob <profile>.
+type businessExtras struct {
+	Description string
+	Websites    []string
+}
+
+// extractBusinessExtras lê descrição e sites do nó <business_profile> bruto.
+func extractBusinessExtras(node *waBinary.Node) businessExtras {
+	var extras businessExtras
+	if node == nil {
+		return extras
+	}
+	profile := node.GetChildByTag("profile")
+	if desc, ok := profile.GetChildByTag("description").Content.([]byte); ok {
+		extras.Description = strings.TrimSpace(string(desc))
+	}
+	for _, child := range profile.GetChildren() {
+		if child.Tag != "website" {
+			continue
+		}
+		if raw, ok := child.Content.([]byte); ok {
+			if site := strings.TrimSpace(string(raw)); site != "" {
+				extras.Websites = append(extras.Websites, site)
+			}
+		}
+	}
+	return extras
+}
+
+// applyBusinessProfile copia o perfil comercial para a resposta do fetchProfile.
+// Só mexe nos campos de negócio; campos vazios continuam omitidos no JSON.
+func applyBusinessProfile(info *ProfileInfo, bp *types.BusinessProfile, extras businessExtras) {
+	info.IsBusiness = true
+	info.Description = extras.Description
+	if len(extras.Websites) > 0 {
+		info.Website = extras.Websites[0]
+		info.Websites = extras.Websites
+	}
+	if bp == nil {
+		return
+	}
+	info.Email = bp.Email
+	info.Address = bp.Address
+	for _, category := range bp.Categories {
+		if category.Name == "" {
+			continue
+		}
+		info.Categories = append(info.Categories, category.Name)
+	}
+	if len(info.Categories) > 0 {
+		info.Category = info.Categories[0]
+	}
+	info.BusinessHoursTimeZone = bp.BusinessHoursTimeZone
+	for _, day := range bp.BusinessHours {
+		info.BusinessHours = append(info.BusinessHours, ProfileBusinessDay{
+			DayOfWeek: day.DayOfWeek,
+			Mode:      day.Mode,
+			OpenTime:  day.OpenTime,
+			CloseTime: day.CloseTime,
+		})
+	}
+}
+
+// fetchBusinessProfile faz a mesma consulta w:biz do whatsmeow.GetBusinessProfile,
+// mas devolve também o nó bruto para extrair descrição e sites.
+func fetchBusinessProfile(ctx context.Context, client *whatsmeow.Client, jid types.JID) (*types.BusinessProfile, businessExtras, error) {
+	internals := client.DangerousInternals()
+	resp, err := internals.SendIQ(ctx, whatsmeow.DangerousInfoQuery{
+		Type:      whatsmeow.DangerousInfoQueryType("get"),
+		To:        types.ServerJID,
+		Namespace: "w:biz",
+		Content: []waBinary.Node{{
+			Tag:   "business_profile",
+			Attrs: waBinary.Attrs{"v": "244"},
+			Content: []waBinary.Node{{
+				Tag:   "profile",
+				Attrs: waBinary.Attrs{"jid": jid},
+			}},
+		}},
+	})
+	if err != nil {
+		return nil, businessExtras{}, err
+	}
+	node, ok := resp.GetOptionalChildByTag("business_profile")
+	if !ok {
+		return nil, businessExtras{}, errors.New("business_profile missing in response")
+	}
+	bp, err := internals.ParseBusinessProfile(&node)
+	if err != nil {
+		return nil, businessExtras{}, err
+	}
+	return bp, extractBusinessExtras(&node), nil
 }
 
 // FetchProfile reúne nome, foto, status e dados de negócio de um contato.
@@ -101,9 +215,10 @@ func (s *Whatsmiau) FetchProfile(ctx context.Context, instanceID string, jid typ
 		info.Picture = pic.URL
 	}
 
-	if business, err := client.GetBusinessProfile(ctx, target); err == nil && business != nil {
-		info.IsBusiness = true
-		info.Email = business.Email
+	// Número comum responde item-not-found aqui; falha de perfil comercial nunca
+	// derruba o fetchProfile.
+	if business, extras, err := fetchBusinessProfile(ctx, client, target); err == nil && business != nil {
+		applyBusinessProfile(info, business, extras)
 	}
 
 	return info, nil
