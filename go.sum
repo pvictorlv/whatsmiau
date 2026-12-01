@@ -206,8 +206,8 @@ github.com/purpshell/meowcaller v0.0.0-20260717112041-9769d5aaaeca h1:+uzrOYKlA1
 github.com/purpshell/meowcaller v0.0.0-20260717112041-9769d5aaaeca/go.mod h1:FA3k7L98Dy2km9hvcdKJH1HMKPpi8bCONlA7R84NpN4=
 github.com/puzpuzpuz/xsync/v4 v4.1.0 h1:x9eHRl4QhZFIPJ17yl4KKW9xLyVWbb3/Yq4SXpjF71U=
 github.com/puzpuzpuz/xsync/v4 v4.1.0/go.mod h1:VJDmTCJMBt8igNxnkQd86r+8KUeN1quSfNKu5bLYFQo=
-github.com/pvictorlv/whatsmeow v0.0.0-20261124013637-cdf43b2a6235 h1:bwZXdHJqwQJPMm+I2qVfnAy53jVbSXkmsHADfcPyg9A=
-github.com/pvictorlv/whatsmeow v0.0.0-20261124013637-cdf43b2a6235/go.mod h1:TKRAFuSv4sL/RD8LmY4+MRe0xfqlMuYZeXjCSIb2lPk=
+github.com/pvictorlv/whatsmeow v0.0.0-20261201000139-9b3d1f0dd96c h1:uLssObCwbq1yd03O36ljhs5ukQbW8NNgVKht7zXd7cw=
+github.com/pvictorlv/whatsmeow v0.0.0-20261201000139-9b3d1f0dd96c/go.mod h1:TKRAFuSv4sL/RD8LmY4+MRe0xfqlMuYZeXjCSIb2lPk=
 github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0tI/otEQ=
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
 github.com/rs/xid v1.6.0 h1:fV591PaemRlL6JfRxGDEPl69wICngIQ3shQtzfy2gxU=
