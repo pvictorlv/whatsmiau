@@ -600,6 +600,15 @@ func configProxy(client *whatsmeow.Client, instanceID string, instanceProxy mode
 			proxy.ProxyHost, proxy.ProxyPort, instanceID, err)
 	}
 
+	// The one exception to "never go direct": an upload the proxy already
+	// dropped twice. Without it the message is lost; with it, the server IP
+	// shows up on the media CDN only for that one upload.
+	if !env.Env.ProxyNoMedia && env.Env.ProxyMediaDirectFallback {
+		client.SetMediaUploadFallbackHTTPClient(&http.Client{
+			Transport: http.DefaultTransport.(*http.Transport).Clone(),
+		})
+	}
+
 	zap.L().Info("proxy configured",
 		zap.String("instance", instanceID),
 		zap.String("source", source),

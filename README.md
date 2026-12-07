@@ -118,6 +118,7 @@ The application is configured using environment variables. The following variabl
 | `PROXY_ADDRESSES` | A comma-separated list of proxy addresses. Example: `SOCKS5://user:pass@host:port,HTTP://host:port` | `` |
 | `PROXY_STRATEGY` | The strategy to use when selecting a proxy from the list (`RANDOM`). | `RANDOM` |
 | `PROXY_NO_MEDIA` | If set to `true`, media will not be sent through the proxy. | `false` |
+| `PROXY_MEDIA_DIRECT_FALLBACK` | When media goes through the proxy, an upload the proxy dropped twice is tried once more straight from the server instead of being lost. | `true` |
 | `PROXY_POOL_FILE` | Path to a file with the rotating proxy pool. See [Proxy pool](#proxy-pool). | `` |
 | `PROXY_POOL_ROTATION` | How a proxy is picked from the pool (`round_robin`, `random` or `sticky`). | `round_robin` |
 | `PROXY_POOL_COOLDOWN` | How long a proxy stays quarantined after a connection failure. | `5m` |

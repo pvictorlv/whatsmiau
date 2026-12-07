@@ -91,6 +91,10 @@ type E struct {
 	ProxyAddresses []string `env:"PROXY_ADDRESSES" envDefault:""`      // random choices proxies ex: <SOCKS5|HTTP|HTTPS>://<username>:<password>@<host>:<port>
 	ProxyStrategy  string   `env:"PROXY_STRATEGY" envDefault:"RANDOM"` // todo: implement BALANCED
 	ProxyNoMedia   bool     `env:"PROXY_NO_MEDIA" envDefault:"false"`
+	// When media goes through the proxy, an upload the proxy dropped twice is
+	// tried one last time straight from the server. Proxies drop large uploads
+	// to the WhatsApp CDN intermittently ("unexpected EOF"), losing the message.
+	ProxyMediaDirectFallback bool `env:"PROXY_MEDIA_DIRECT_FALLBACK" envDefault:"true"`
 
 	// Rotating proxy pool read from a file (same format as the Evolution API):
 	// a JSON array/{"proxies": []} or one proxy URL per line. Instances without
