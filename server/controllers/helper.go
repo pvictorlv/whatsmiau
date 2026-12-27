@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/verbeux-ai/whatsmiau/lib/proxypool"
 	"github.com/verbeux-ai/whatsmiau/lib/whatsmiau"
@@ -13,6 +14,17 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.uber.org/zap"
 )
+
+// sentTimestamp is the messageTimestamp of every send response: the second at
+// which the WhatsApp server acknowledged the message, in seconds as the
+// Evolution API answers it. An ack without a time gives 0, never our own clock,
+// so the consumer can tell that WhatsApp did not say.
+func sentTimestamp(at time.Time) int {
+	if at.IsZero() {
+		return 0
+	}
+	return int(at.Unix())
+}
 
 // isInstanceNotConnected reports whether err means "this instance has no live
 // session here" instead of a real failure. Every lib/whatsmiau call starts with

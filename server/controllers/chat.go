@@ -375,7 +375,7 @@ func (s *Chat) UpdateMessage(ctx echo.Context) error {
 		Status:           "sent",
 		Message:          dto.SendTextResponseMessage{Conversation: request.Text},
 		MessageType:      "conversation",
-		MessageTimestamp: int(res.CreatedAt.Unix()),
+		MessageTimestamp: sentTimestamp(res.CreatedAt),
 		InstanceId:       request.InstanceID,
 	})
 }
