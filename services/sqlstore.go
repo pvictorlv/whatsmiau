@@ -25,6 +25,15 @@ const (
 
 var sqlStoreInstance *sqlstore.Container
 
+// sqlDBInstance is the connection pool behind the whatsmeow store. Tables that
+// belong to whatsmiau itself (not to whatsmeow) are read and written through it.
+var sqlDBInstance *sql.DB
+
+// SQLDB returns the pool opened by SQLStore, or nil before it was opened.
+func SQLDB() *sql.DB {
+	return sqlDBInstance
+}
+
 func SQLStore() *sqlstore.Container {
 	if sqlStoreInstance == nil {
 		container, err := openSQLStore(context.Background())
@@ -58,6 +67,7 @@ func openSQLStore(ctx context.Context) (*sqlstore.Container, error) {
 		return nil, fmt.Errorf("failed to upgrade database: %w", err)
 	}
 
+	sqlDBInstance = db
 	return container, nil
 }
 

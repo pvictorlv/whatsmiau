@@ -35,6 +35,10 @@ type emitter struct {
 	url     string
 	data    any
 	headers map[string]string
+	// done, when set, is told once whether the event is safe: accepted by the
+	// webhook, or stored in the persistent retry queue. status is the last HTTP
+	// status the webhook answered with, 0 when it did not answer.
+	done func(delivered bool, status int)
 }
 
 func (s *Whatsmiau) getInstance(id string) *models.Instance {
@@ -118,10 +122,17 @@ func (s *Whatsmiau) startEmitter() {
 }
 
 func (s *Whatsmiau) processEmit(event emitter) {
+	delivered, status := s.deliverEmit(event)
+	if event.done != nil {
+		event.done(delivered, status)
+	}
+}
+
+func (s *Whatsmiau) deliverEmit(event emitter) (delivered bool, status int) {
 	data, err := json.Marshal(event.data)
 	if err != nil {
 		zap.L().Error("failed to marshal event", zap.Error(err))
-		return
+		return false, 0
 	}
 
 	const maxRetries = 2
@@ -133,9 +144,10 @@ func (s *Whatsmiau) processEmit(event emitter) {
 			backoff *= 2
 		}
 
-		success, shouldRetry := s.doEmit(data, event.url, event.headers)
+		var success, shouldRetry bool
+		success, shouldRetry, status = s.postWebhook(data, event.url, event.headers)
 		if success || !shouldRetry {
-			return
+			return success, status
 		}
 
 		if attempt < maxRetries {
@@ -152,20 +164,26 @@ func (s *Whatsmiau) processEmit(event emitter) {
 	zap.L().Warn("webhook delivery failed after immediate retries, handing over to retry queue",
 		zap.String("url", event.url),
 	)
-	enqueueWebhookRetry(webhookRetryItem{
+	return enqueueWebhookRetry(webhookRetryItem{
 		URL:     event.url,
 		Headers: event.headers,
 		Body:    data,
-	})
+	}), status
 }
 
-// doEmit performs a single webhook delivery attempt, bounded by
-// env.WebhookTimeout. Returns (success, shouldRetry).
+// doEmit is postWebhook for callers that do not care about the HTTP status.
+func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (success, shouldRetry bool) {
+	success, shouldRetry, _ = s.postWebhook(data, url, headers)
+	return success, shouldRetry
+}
+
+// postWebhook performs a single webhook delivery attempt, bounded by
+// env.WebhookTimeout. status is 0 when no answer came.
 //
 // The timeout has to cover writing the whole body, and a payload carrying inline
 // media is measured in megabytes: the old fixed 10s was not enough for the body
 // to even leave the machine, so large media never reached the consumer.
-func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (bool, bool) {
+func (s *Whatsmiau) postWebhook(data []byte, url string, headers map[string]string) (success, shouldRetry bool, status int) {
 	timeout := env.Env.WebhookTimeout
 	if timeout <= 0 {
 		timeout = 60 * time.Second
@@ -176,7 +194,7 @@ func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
 	if err != nil {
 		zap.L().Error("failed to create request", zap.Error(err))
-		return false, false
+		return false, false, 0
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -186,7 +204,7 @@ func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (
 	resp, err := s.streamHTTP().Do(req)
 	if err != nil {
 		zap.L().Error("failed to send webhook", zap.Error(err), zap.String("url", url))
-		return false, true // network error, retry
+		return false, true, 0 // network error, retry
 	}
 	defer func() {
 		io.Copy(io.Discard, resp.Body)
@@ -194,7 +212,7 @@ func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (
 	}()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return true, false
+		return true, false, resp.StatusCode
 	}
 
 	if resp.StatusCode >= 500 {
@@ -204,7 +222,7 @@ func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (
 			zap.String("response", string(res)),
 			zap.String("url", url),
 		)
-		return false, true // server error, retry
+		return false, true, resp.StatusCode // server error, retry
 	}
 
 	// 4xx: client error, don't retry
@@ -214,14 +232,21 @@ func (s *Whatsmiau) doEmit(data []byte, url string, headers map[string]string) (
 		zap.String("response", string(res)),
 		zap.String("url", url),
 	)
-	return false, false
+	return false, false, resp.StatusCode
 }
 
 func (s *Whatsmiau) emit(body any, url string, headers map[string]string) {
+	s.emitAcked(body, url, headers, nil)
+}
+
+// emitAcked queues the event and tells whether it did. done runs on the emitter
+// worker once the outcome of the delivery is known.
+func (s *Whatsmiau) emitAcked(body any, url string, headers map[string]string, done func(delivered bool, status int)) bool {
 	if url == "" {
-		return
+		return false
 	}
-	s.emitter <- emitter{url: url, data: body, headers: headers}
+	s.emitter <- emitter{url: url, data: body, headers: headers, done: done}
+	return true
 }
 
 // emitHistoryChunk queues one chunk of a bulk history sync on the history
@@ -271,6 +296,14 @@ func (s *Whatsmiau) Handle(id string) whatsmeow.EventHandler {
 		// on this path may wait on the network: see emitHistoryChunk.
 		if hs, ok := evt.(*events.HistorySync); ok && hs.Data != nil && hs.Data.GetSyncType() != waHistorySync.HistorySync_ON_DEMAND {
 			s.handleBulkHistorySync(id, hs)
+			return
+		}
+
+		// WhatsApp does not repeat the key of a scheduled message: it is stored
+		// before waiting in line with the other events.
+		switch evt.(type) {
+		case *events.ScheduledMessageReveal, *events.ScheduledMessagePost:
+			go s.handleScheduledNotice(id, evt)
 			return
 		}
 
@@ -439,6 +472,7 @@ const (
 	groupMessageGroupsIgnored    = "skipped_groups_ignored"
 	groupMessageStatusIgnored    = "skipped_status"
 	groupMessageConversionFailed = "conversion_failed"
+	groupMessageScheduledHeld    = "scheduled_held"
 )
 
 // traceGroupMessage leaves one Info line per group message this device
@@ -461,6 +495,12 @@ func traceGroupMessage(id string, e *events.Message, outcome string) {
 }
 
 func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *events.Message, eventMap map[webhookConfigEvent]bool) {
+	s.emitMessageEvent(id, instance, e, eventMap, nil)
+}
+
+// emitMessageEvent tells whether a messages.upsert was queued for the webhook.
+// Only then is done called, once the outcome of its delivery is known.
+func (s *Whatsmiau) emitMessageEvent(id string, instance *models.Instance, e *events.Message, eventMap map[webhookConfigEvent]bool, done func(delivered bool, status int)) (emitted bool) {
 	e = s.unwrapSecretEdit(id, e)
 
 	outcome := groupMessageForwarded
@@ -472,12 +512,16 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 			case waE2E.ProtocolMessage_REVOKE:
 				outcome = groupMessageRevoke
 				s.handleMessageDeleteEvent(id, instance, e, eventMap)
-				return
+				return false
 			case waE2E.ProtocolMessage_MESSAGE_EDIT:
 				// Edits keep flowing through MESSAGES_UPSERT: whatsmeow already
 				// unwrapped the EditedMessage envelope, so the protocol message
 				// reaches the consumer verbatim via the protojson fallback and
 				// carries the target key plus the new content.
+			case waE2E.ProtocolMessage_MESSAGE_UNSCHEDULE:
+				outcome = groupMessageSkippedProtocol + ":" + pm.GetType().String()
+				s.handleScheduledUnschedule(id, e)
+				return false
 			default:
 				// Ephemeral settings, app state sync keys, peer data operations
 				// and friends carry no user-visible content. Emitting them would
@@ -486,9 +530,18 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 					zap.String("instance", id),
 					zap.String("type", pm.GetType().String()))
 				outcome = groupMessageSkippedProtocol + ":" + pm.GetType().String()
-				return
+				return false
 			}
 		}
+	}
+
+	// A message scheduled inside WhatsApp arrives unreadable and is held until
+	// its scheduled time; only what the consumer would receive is worth holding.
+	if isScheduledEnvelope(e.Message) && eventMap[webhookConfigMessagesUpsert] &&
+		!canIgnoreGroup(e, instance) && !canIgnoreMessage(e) &&
+		s.holdScheduledEnvelope(id, instance, e, eventMap) {
+		outcome = groupMessageScheduledHeld
+		return false
 	}
 
 	if instance.ReadMessages != nil && *instance.ReadMessages && !e.Info.IsFromMe {
@@ -501,24 +554,24 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 
 	if !eventMap[webhookConfigMessagesUpsert] {
 		outcome = groupMessageWebhookEventOff
-		return
+		return false
 	}
 
 	if canIgnoreGroup(e, instance) {
 		outcome = groupMessageGroupsIgnored
-		return
+		return false
 	}
 
 	if canIgnoreMessage(e) {
 		outcome = groupMessageStatusIgnored
-		return
+		return false
 	}
 
 	messageData := s.convertEventMessage(id, instance, e)
 	if messageData == nil {
 		zap.L().Error("failed to convert event", zap.String("id", id), zap.String("type", fmt.Sprintf("%T", e)), zap.Any("raw", e))
 		outcome = groupMessageConversionFailed
-		return
+		return false
 	}
 
 	messageData.InstanceId = instance.ID
@@ -540,7 +593,7 @@ func (s *Whatsmiau) handleMessageEvent(id string, instance *models.Instance, e *
 		zap.L().Debug("message event", zap.String("instance", id), zap.Any("data", wookMessage.Data))
 	}
 
-	s.emit(wookMessage, instance.Webhook.Url, instance.Webhook.Headers)
+	return s.emitAcked(wookMessage, instance.Webhook.Url, instance.Webhook.Headers, done)
 }
 
 // handleUndecryptableMessageEvent surfaces a message that arrived but could not

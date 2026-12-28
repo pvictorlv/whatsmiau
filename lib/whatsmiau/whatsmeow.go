@@ -54,6 +54,7 @@ type Whatsmiau struct {
 	historyEmitter     chan emitter  // history chunks, apart from live events
 	pendingSyncs       *xsync.Map[string, *pendingSyncWaiter]
 	syncLocks          *xsync.Map[string, *sync.Mutex]
+	scheduled          *scheduledMessages
 }
 
 var instance *Whatsmiau
@@ -167,17 +168,6 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 		}
 	}
 
-	runLoadMiauTasks(clientsToConnect, func(client *whatsmeow.Client) {
-		if err := client.Connect(); err != nil {
-			proxypool.MarkFailed(instanceIDByClient[client], err.Error())
-			jid := ""
-			if client.Store != nil && client.Store.ID != nil {
-				jid = client.Store.ID.String()
-			}
-			zap.L().Error("failed to connect connected device", zap.Error(err), zap.String("jid", jid))
-		}
-	})
-
 	var storage interfaces.Storage
 	switch {
 	case env.Env.S3Enabled:
@@ -245,25 +235,44 @@ func LoadMiau(ctx context.Context, container *sqlstore.Container) {
 		historyEmitter:    make(chan emitter, max(env.Env.HistoryEmitQueue, 1)),
 		pendingSyncs:      xsync.NewMap[string, *pendingSyncWaiter](),
 		syncLocks:         xsync.NewMap[string, *sync.Mutex](),
+		scheduled:         openScheduledMessages(services.SQLDB(), env.Env.DBDialect),
 	}
 
 	go instance.startEmitter()
 
-	clients.Range(func(id string, client *whatsmeow.Client) bool {
-		// Store.ID can become nil between Connect() above and this Range when the
-		// server sends a logout/conflict event during the async connect.
+	instance.startClients(clientsToConnect, func(client *whatsmeow.Client) {
+		if err := client.Connect(); err != nil {
+			proxypool.MarkFailed(instanceIDByClient[client], err.Error())
+			jid := ""
+			if client.Store != nil && client.Store.ID != nil {
+				jid = client.Store.ID.String()
+			}
+			zap.L().Error("failed to connect connected device", zap.Error(err), zap.String("jid", jid))
+		}
+	})
+
+	go instance.runScheduledMaintenance()
+}
+
+// startClients puts every handler in place and only then connects. whatsmeow
+// confirms an event to WhatsApp even when nobody is listening, so whatever
+// arrives before the handlers (the offline backlog comes right on connect) is
+// lost.
+func (s *Whatsmiau) startClients(clientsToConnect []*whatsmeow.Client, connect func(client *whatsmeow.Client)) {
+	s.clients.Range(func(id string, client *whatsmeow.Client) bool {
 		jid := ""
 		if client.Store != nil && client.Store.ID != nil {
 			jid = client.Store.ID.String()
 		}
 		zap.L().Info("stating event handler", zap.String("id", id), zap.String("jid", jid))
-		client.AddEventHandler(instance.Handle(id))
-		if callClient, ok := callClients.Load(id); ok {
-			instance.attachIncomingCallHandler(id, callClient)
+		client.AddEventHandler(s.Handle(id))
+		if callClient, ok := s.callClients.Load(id); ok {
+			s.attachIncomingCallHandler(id, callClient)
 		}
 		return true
 	})
 
+	runLoadMiauTasks(clientsToConnect, connect)
 }
 
 func (s *Whatsmiau) Connect(ctx context.Context, id string, phoneNumber string) (qrCode string, pairingCode string, err error) {
